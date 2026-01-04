@@ -15,7 +15,7 @@ use crate::builtins::ExitSignal;
 use crate::userdetails::UserDetails;
 
 const BUILT_IN_COMMANDS: [&str; 2] = ["cd", "exit"];
-const SPECIAL_CHARS: [char; 2] = ['<', '>'];
+const SPECIAL_CHARS: [char; 3] = ['<', '>', '|'];
 
 pub fn print_user_details(userdetails: &UserDetails) -> Result<(), io::Error> {
     let path = env::current_dir()?;
@@ -38,20 +38,38 @@ fn handle_input(buffer: &mut String) -> Result<usize, io::Error> {
 
 #[derive(Clone)]
 pub struct OperationList<'a> {
-    commands: Vec<SplitWhitespace<'a>>,
+    objects: Vec<SplitWhitespace<'a>>,
     separators: Vec<char>,
 }
 
-impl<'a> OperationList<'a>{
-    pub fn return_command(&self) -> &SplitWhitespace<'a>{
-        &self.commands[0]
+impl<'a> OperationList<'a> {
+    pub fn return_command(&self) -> &SplitWhitespace<'a> {
+        &self.objects[0]
     }
 }
 
-pub fn parse_command(command: &mut String) -> Result<OperationList<'_>, io::Error> {
+#[derive(PartialEq, Debug)]
+enum Conjunction {
+    _And,
+    Pipe,
+}
+
+// Always, len(commands) = len(conjunctions) + 1
+pub struct CommandList<'a> {
+    commands: Vec<OperationList<'a>>,
+    conjunctions: Vec<Conjunction>,
+}
+
+pub fn parse_command(command: &mut String) -> Result<CommandList<'_>, io::Error> {
+    #[cfg(not(test))]{
     handle_input(command)?;
-    let mut commands = vec![];
+    }
+    let mut objects: Vec<SplitWhitespace<'_>> = vec![];
     let mut separators: Vec<char> = vec![];
+    let mut command_list: CommandList<'_> = CommandList {
+        commands: Vec::new(),
+        conjunctions: Vec::new(),
+    };
 
     let mut remaining_slice = &command[..];
 
@@ -65,8 +83,19 @@ pub fn parse_command(command: &mut String) -> Result<OperationList<'_>, io::Erro
         let (left, _) = remaining_slice
             .split_at_checked(index)
             .expect("index <= len and valid UTF-8 always as earlier");
-        commands.push(left.split_whitespace());
-        separators.push(special_char);
+        objects.push(left.split_whitespace());
+
+        if special_char != '|' {
+            separators.push(special_char);
+        } else {
+            command_list.commands.push(OperationList {
+                objects,
+                separators,
+            });
+            command_list.conjunctions.push(Conjunction::Pipe);
+            objects = vec![];
+            separators = vec![];
+        }
 
         if let Some(valid_slice) = remaining_slice.get(index + 1..) {
             remaining_slice = valid_slice;
@@ -77,12 +106,14 @@ pub fn parse_command(command: &mut String) -> Result<OperationList<'_>, io::Erro
             ));
         }
     }
-    commands.push(remaining_slice.split_whitespace());
-
-    Ok(OperationList {
-        commands,
+    objects.push(remaining_slice.split_whitespace());
+    command_list.commands.push(OperationList {
+        objects,
         separators,
-    })
+    });
+    command_list.conjunctions.push(Conjunction::Pipe);
+
+    Ok(command_list)
 }
 
 pub fn redirection_manager(
@@ -95,9 +126,9 @@ pub fn redirection_manager(
             RedirectInput::BeforeRedirect(mut operation_list) => {
                 for i in 0..operation_list.separators.len() {
                     let saved_output = redirect_io_pre(
-                        operation_list.commands[i + 1]
+                        operation_list.objects[i + 1]
                             .next()
-                            .expect("There are n + 1 commands for n separators"),
+                            .expect("There are n + 1 objects for n separators"),
                         operation_list.separators[i],
                     )?;
                     fd_originals.push(saved_output);
@@ -181,3 +212,18 @@ pub fn execute_command<'a>(
     }
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn command_parses_correctly() {
+        let mut test_input = String::from("ls -l --show > output.txt | grep");
+        let command_list = parse_command(&mut test_input).unwrap();
+        eprintln!("{:?}", command_list.commands[0].objects[0].clone().collect::<Vec<_>>());
+        eprintln!("{}", command_list.commands[0].separators[0]);
+        eprintln!("{:?}", command_list.commands[0].objects[1].clone().collect::<Vec<_>>());
+        eprintln!("{:?}", command_list.conjunctions[0]);
+        eprintln!("{:?}", command_list.commands[1].objects[0].clone().collect::<Vec<_>>());
+        panic!();
+    }
+}
