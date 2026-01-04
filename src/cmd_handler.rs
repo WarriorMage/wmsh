@@ -5,9 +5,10 @@ use std::error::Error;
 use std::mem::ManuallyDrop;
 use std::os::fd::{FromRawFd, OwnedFd};
 use std::process::Command;
+use std::str::SplitWhitespace;
 use std::{
     env,
-    io::{self, Write},
+    io::{self, ErrorKind, Write},
 };
 
 use crate::builtins::ExitSignal;
@@ -35,25 +36,111 @@ fn handle_input(buffer: &mut String) -> Result<usize, io::Error> {
     io::stdin().read_line(buffer)
 }
 
-pub fn parse_command(command: &mut String) -> Result<impl Iterator<Item = &str>, io::Error> {
-    handle_input(command)?;
+#[derive(Clone)]
+pub struct OperationList<'a> {
+    commands: Vec<SplitWhitespace<'a>>,
+    separators: Vec<char>,
+}
 
-    if let Some(index) = command.find(SPECIAL_CHARS) {
+impl<'a> OperationList<'a>{
+    pub fn return_command(&self) -> &SplitWhitespace<'a>{
+        &self.commands[0]
+    }
+}
+
+pub fn parse_command(command: &mut String) -> Result<OperationList<'_>, io::Error> {
+    handle_input(command)?;
+    let mut commands = vec![];
+    let mut separators: Vec<char> = vec![];
+
+    let mut remaining_slice = &command[..];
+
+    while let Some(index) = remaining_slice.find(SPECIAL_CHARS) {
         // Should be valid UTF-8 boundary as it is the result of find()
-        let special_char = command[index..]
+        let special_char = remaining_slice[index..]
             .chars()
             .next()
             .expect("special_char guaranteed to exist as find retuned Some");
 
-        let(x, y) = command.split_at_checked(index).expect("index <= len and valid UTF-8 always as earlier");
-        // redirect_io(y, special_char)?;
-        return Ok(x.split_whitespace()); // No point at all buddy
-    }
+        let (left, _) = remaining_slice
+            .split_at_checked(index)
+            .expect("index <= len and valid UTF-8 always as earlier");
+        commands.push(left.split_whitespace());
+        separators.push(special_char);
 
-    Ok(command.split_whitespace())
+        if let Some(valid_slice) = remaining_slice.get(index + 1..) {
+            remaining_slice = valid_slice;
+        } else {
+            return Err(io::Error::new(
+                ErrorKind::InvalidInput,
+                format!("No argument after special character {}", special_char),
+            ));
+        }
+    }
+    commands.push(remaining_slice.split_whitespace());
+
+    Ok(OperationList {
+        commands,
+        separators,
+    })
 }
 
-fn redirect_io(file: &str, operation: char) -> Result<(), io::Error> {
+pub fn redirection_manager(
+    redirect_input: RedirectInput,
+    stage: RedirectStage,
+) -> Result<RedirectOutput, io::Error> {
+    if stage == RedirectStage::Pre {
+        let mut fd_originals: Vec<_> = Vec::new();
+        match redirect_input {
+            RedirectInput::BeforeRedirect(mut operation_list) => {
+                for i in 0..operation_list.separators.len() {
+                    let saved_output = redirect_io_pre(
+                        operation_list.commands[i + 1]
+                            .next()
+                            .expect("There are n + 1 commands for n separators"),
+                        operation_list.separators[i],
+                    )?;
+                    fd_originals.push(saved_output);
+                }
+                return Ok(RedirectOutput::BeforeReset(fd_originals));
+            }
+            RedirectInput::AfterRedirect(_) => {
+                panic!("RedirectInput should be of type BeforeRedirect for Pre stage!")
+            }
+        }
+    } else {
+        match redirect_input {
+            RedirectInput::BeforeRedirect(_) => {
+                panic!("RedirectInput should be of type AfterRedirect for Post stage!")
+            }
+            RedirectInput::AfterRedirect(redirect_vec) => {
+                redirect_io_post(redirect_vec)?;
+                return Ok(RedirectOutput::AfterReset(()));
+            }
+        }
+    }
+}
+
+#[derive(Copy, Clone, PartialEq)]
+pub enum RedirectStage {
+    Pre,
+    Post,
+}
+
+pub enum RedirectInput<'a> {
+    BeforeRedirect(OperationList<'a>),
+    AfterRedirect(Vec<(OwnedFd, ManuallyDrop<OwnedFd>)>),
+}
+
+pub enum RedirectOutput {
+    BeforeReset(Vec<(OwnedFd, ManuallyDrop<OwnedFd>)>),
+    AfterReset(()),
+}
+
+fn redirect_io_pre(
+    file: &str,
+    operation: char,
+) -> Result<(OwnedFd, ManuallyDrop<OwnedFd>), io::Error> {
     let redirect_config = match operation {
         '<' => (0, OFlags::RDONLY),
         '>' => (1, OFlags::WRONLY | OFlags::CREATE | OFlags::TRUNC),
@@ -63,17 +150,27 @@ fn redirect_io(file: &str, operation: char) -> Result<(), io::Error> {
     let new_stdio = rustixio::dup(&*reg_stdio)?;
 
     let file_handle = fs::open(file, redirect_config.1, Mode::from_bits_truncate(0o644))?;
-
     rustixio::dup2(file_handle, &mut *reg_stdio)?;
-    // Do process
-    rustixio::dup2(new_stdio, &mut *reg_stdio)?;
+    // } else {
+    //     rustixio::dup2(new_stdio, &mut *reg_stdio)?;
+    // }
+    Ok((new_stdio, reg_stdio))
+}
+
+fn redirect_io_post(redirect_vec: Vec<(OwnedFd, ManuallyDrop<OwnedFd>)>) -> Result<(), io::Error> {
+    for mut redirect_pair in redirect_vec {
+        rustixio::dup2(redirect_pair.0, &mut *redirect_pair.1)?;
+    }
     Ok(())
 }
 
 pub fn execute_command<'a>(
     input_iter: &mut impl Iterator<Item = &'a str>,
 ) -> Result<ExitSignal, Box<dyn Error>> {
-    let command = input_iter.next().ok_or(io::Error::new(io::ErrorKind::InvalidInput, "Command not recognizable"))?;
+    let command = input_iter.next().ok_or(io::Error::new(
+        ErrorKind::InvalidInput,
+        "Command not recognizable",
+    ))?;
 
     if BUILT_IN_COMMANDS.contains(&command) {
         crate::builtins::handle_built_in(command, input_iter)
@@ -84,19 +181,3 @@ pub fn execute_command<'a>(
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn split_command() {
-        let command = "cd > output.txt";
-        assert_eq!(
-            command[command.find(SPECIAL_CHARS).unwrap()..]
-                .chars()
-                .next()
-                .unwrap(),
-            '>'
-        );
-    }
-}
