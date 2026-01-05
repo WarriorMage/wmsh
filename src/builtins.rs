@@ -1,5 +1,5 @@
+use std::{env, error::Error, io};
 use thiserror::Error;
-use std::{env, io, error::Error};
 
 #[warn(unused_must_use)]
 pub enum ExitSignal {
@@ -7,12 +7,13 @@ pub enum ExitSignal {
     Continue,
 }
 
-pub(crate) fn handle_built_in<'a>(
-    command: &str,
-    input_iter: &mut impl Iterator<Item = &'a str>,
-) -> Result<ExitSignal, Box<dyn Error>> {
-    match command {
-        "cd" => cd(input_iter)?,
+pub(crate) fn handle_built_in<'a>(command: &str) -> Result<ExitSignal, Box<dyn Error>> {
+    match command
+        .split_whitespace()
+        .next()
+        .expect("No command case handled in execute_command()")
+    {
+        "cd" => cd(command)?,
         "exit" => return Ok(ExitSignal::Exit),
         _ => unreachable!(),
     };
@@ -29,27 +30,12 @@ enum CdError {
     Io(#[from] io::Error),
 }
 
-fn cd<'a>(input_iter: &mut impl Iterator<Item = &'a str>) -> Result<(), CdError> {
-    let path = input_iter.next().ok_or(CdError::NotEnoughArguments)?;
+fn cd<'a>(command: &str) -> Result<(), CdError> {
+    let path = command
+        .split_whitespace()
+        .nth(1)
+        .ok_or(CdError::NotEnoughArguments)?;
     let path = path.replace("~", &env::var("HOME")?);
     env::set_current_dir(path)?;
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn cd_changes_directory() {
-        let string = String::from("cd ~");
-        let mut iterator = string.split_whitespace();
-        iterator.next();
-        let restore = env::current_dir().unwrap();
-        cd(&mut iterator).unwrap();
-        assert_eq!(
-            env::current_dir().unwrap().to_string_lossy(),
-            "/home/shriram"
-        );
-        env::set_current_dir(restore).unwrap();
-    }
 }

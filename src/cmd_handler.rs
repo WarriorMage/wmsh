@@ -1,11 +1,7 @@
-use rustix::fs::OFlags;
-use rustix::fs::{self, Mode};
-use rustix::io as rustixio;
+use std::borrow::Cow;
+// use std::collections::HashMap;
 use std::error::Error;
-use std::mem::ManuallyDrop;
-use std::os::fd::{FromRawFd, OwnedFd};
 use std::process::Command;
-use std::str::SplitWhitespace;
 use std::{
     env,
     io::{self, ErrorKind, Write},
@@ -36,42 +32,40 @@ fn handle_input(buffer: &mut String) -> Result<usize, io::Error> {
     io::stdin().read_line(buffer)
 }
 
-#[derive(Clone)]
+#[derive(Debug)]
 pub struct OperationList<'a> {
-    objects: Vec<SplitWhitespace<'a>>,
-    separators: Vec<char>,
+    pub(crate) objects: Vec<Cow<'a, str>>,
+    pub(crate) separators: Vec<char>,
 }
 
 impl<'a> OperationList<'a> {
-    pub fn return_command(&self) -> &SplitWhitespace<'a> {
-        &self.objects[0]
+    pub fn return_command(&self) -> Option<&str> {
+        match self.objects.get(0) {
+            Some(slice) => Some(&**slice),
+            None => None,
+        }
     }
 }
 
-#[derive(PartialEq, Debug)]
-enum Conjunction {
-    _And,
-    Pipe,
-}
-
-// Always, len(commands) = len(conjunctions) + 1
+#[derive(Debug)]
 pub struct CommandList<'a> {
-    commands: Vec<OperationList<'a>>,
-    conjunctions: Vec<Conjunction>,
+    pub commands: Vec<OperationList<'a>>,
 }
 
 pub fn parse_command(command: &mut String) -> Result<CommandList<'_>, io::Error> {
-    #[cfg(not(test))]{
-    handle_input(command)?;
+    #[cfg(not(test))]
+    {
+        handle_input(command)?;
     }
-    let mut objects: Vec<SplitWhitespace<'_>> = vec![];
+    let command = command.trim();
+    let mut objects: Vec<Cow<str>> = vec![];
     let mut separators: Vec<char> = vec![];
     let mut command_list: CommandList<'_> = CommandList {
         commands: Vec::new(),
-        conjunctions: Vec::new(),
     };
 
     let mut remaining_slice = &command[..];
+    let mut follows_pipe = false;
 
     while let Some(index) = remaining_slice.find(SPECIAL_CHARS) {
         // Should be valid UTF-8 boundary as it is the result of find()
@@ -83,21 +77,37 @@ pub fn parse_command(command: &mut String) -> Result<CommandList<'_>, io::Error>
         let (left, _) = remaining_slice
             .split_at_checked(index)
             .expect("index <= len and valid UTF-8 always as earlier");
-        objects.push(left.split_whitespace());
+        objects.push(Cow::Borrowed(left.trim()));
+
+        if follows_pipe {
+            separators.push('<');
+            objects.push(Cow::Owned(format!(
+                "temp{}.txt",
+                command_list.commands.len()
+            )));
+            follows_pipe = false;
+        }
 
         if special_char != '|' {
             separators.push(special_char);
         } else {
+            separators.push('>');
+            objects.push(Cow::Owned(format!(
+                "temp{}.txt",
+                command_list.commands.len() + 1
+            )));
+
+            follows_pipe = true;
             command_list.commands.push(OperationList {
                 objects,
                 separators,
             });
-            command_list.conjunctions.push(Conjunction::Pipe);
             objects = vec![];
             separators = vec![];
         }
 
-        if let Some(valid_slice) = remaining_slice.get(index + 1..) {
+        let valid_slice = remaining_slice.get(index + 1..).expect("get() here would at worst return empty \"\" ");
+        if !valid_slice.is_empty() {
             remaining_slice = valid_slice;
         } else {
             return Err(io::Error::new(
@@ -106,108 +116,42 @@ pub fn parse_command(command: &mut String) -> Result<CommandList<'_>, io::Error>
             ));
         }
     }
-    objects.push(remaining_slice.split_whitespace());
+
+    objects.push(Cow::Borrowed(remaining_slice.trim()));
+    if follows_pipe {
+        separators.push('<');
+        objects.push(Cow::Owned(format!(
+            "temp{}.txt",
+            command_list.commands.len()
+        )));
+    }
     command_list.commands.push(OperationList {
         objects,
         separators,
     });
-    command_list.conjunctions.push(Conjunction::Pipe);
 
     Ok(command_list)
 }
 
-pub fn redirection_manager(
-    redirect_input: RedirectInput,
-    stage: RedirectStage,
-) -> Result<RedirectOutput, io::Error> {
-    if stage == RedirectStage::Pre {
-        let mut fd_originals: Vec<_> = Vec::new();
-        match redirect_input {
-            RedirectInput::BeforeRedirect(mut operation_list) => {
-                for i in 0..operation_list.separators.len() {
-                    let saved_output = redirect_io_pre(
-                        operation_list.objects[i + 1]
-                            .next()
-                            .expect("There are n + 1 objects for n separators"),
-                        operation_list.separators[i],
-                    )?;
-                    fd_originals.push(saved_output);
-                }
-                return Ok(RedirectOutput::BeforeReset(fd_originals));
-            }
-            RedirectInput::AfterRedirect(_) => {
-                panic!("RedirectInput should be of type BeforeRedirect for Pre stage!")
-            }
-        }
-    } else {
-        match redirect_input {
-            RedirectInput::BeforeRedirect(_) => {
-                panic!("RedirectInput should be of type AfterRedirect for Post stage!")
-            }
-            RedirectInput::AfterRedirect(redirect_vec) => {
-                redirect_io_post(redirect_vec)?;
-                return Ok(RedirectOutput::AfterReset(()));
-            }
-        }
-    }
-}
-
-#[derive(Copy, Clone, PartialEq)]
-pub enum RedirectStage {
-    Pre,
-    Post,
-}
-
-pub enum RedirectInput<'a> {
-    BeforeRedirect(OperationList<'a>),
-    AfterRedirect(Vec<(OwnedFd, ManuallyDrop<OwnedFd>)>),
-}
-
-pub enum RedirectOutput {
-    BeforeReset(Vec<(OwnedFd, ManuallyDrop<OwnedFd>)>),
-    AfterReset(()),
-}
-
-fn redirect_io_pre(
-    file: &str,
-    operation: char,
-) -> Result<(OwnedFd, ManuallyDrop<OwnedFd>), io::Error> {
-    let redirect_config = match operation {
-        '<' => (0, OFlags::RDONLY),
-        '>' => (1, OFlags::WRONLY | OFlags::CREATE | OFlags::TRUNC),
-        _ => unreachable!(),
-    };
-    let mut reg_stdio = ManuallyDrop::new(unsafe { OwnedFd::from_raw_fd(redirect_config.0) });
-    let new_stdio = rustixio::dup(&*reg_stdio)?;
-
-    let file_handle = fs::open(file, redirect_config.1, Mode::from_bits_truncate(0o644))?;
-    rustixio::dup2(file_handle, &mut *reg_stdio)?;
-    // } else {
-    //     rustixio::dup2(new_stdio, &mut *reg_stdio)?;
-    // }
-    Ok((new_stdio, reg_stdio))
-}
-
-fn redirect_io_post(redirect_vec: Vec<(OwnedFd, ManuallyDrop<OwnedFd>)>) -> Result<(), io::Error> {
-    for mut redirect_pair in redirect_vec {
-        rustixio::dup2(redirect_pair.0, &mut *redirect_pair.1)?;
-    }
-    Ok(())
-}
-
-pub fn execute_command<'a>(
-    input_iter: &mut impl Iterator<Item = &'a str>,
-) -> Result<ExitSignal, Box<dyn Error>> {
-    let command = input_iter.next().ok_or(io::Error::new(
+pub fn execute_command(command: &OperationList) -> Result<ExitSignal, Box<dyn Error>> {
+    let core_command = command.return_command().ok_or(io::Error::new(
         ErrorKind::InvalidInput,
         "Command not recognizable",
     ))?;
+    let command_name = match core_command.split_whitespace().next() {
+        Some(command) => command,
+        None => return Ok(ExitSignal::Continue),
+    };
 
-    if BUILT_IN_COMMANDS.contains(&command) {
-        crate::builtins::handle_built_in(command, input_iter)
+    if BUILT_IN_COMMANDS.contains(&command_name) {
+        Ok(crate::builtins::handle_built_in(core_command)?)
     } else {
-        let mut command = Command::new(command);
-        command.args(input_iter).status()?;
+        let mut exec_command = Command::new(command_name);
+        let arguments = match core_command.find(' ') {
+            Some(index) => core_command[index..].split_whitespace(),
+            None => "".split_whitespace(),
+        };
+        exec_command.args(arguments).status()?;
         Ok(ExitSignal::Continue)
     }
 }
@@ -215,15 +159,13 @@ pub fn execute_command<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
     #[test]
-    fn command_parses_correctly() {
-        let mut test_input = String::from("ls -l --show > output.txt | grep");
-        let command_list = parse_command(&mut test_input).unwrap();
-        eprintln!("{:?}", command_list.commands[0].objects[0].clone().collect::<Vec<_>>());
-        eprintln!("{}", command_list.commands[0].separators[0]);
-        eprintln!("{:?}", command_list.commands[0].objects[1].clone().collect::<Vec<_>>());
-        eprintln!("{:?}", command_list.conjunctions[0]);
-        eprintln!("{:?}", command_list.commands[1].objects[0].clone().collect::<Vec<_>>());
-        panic!();
+    fn command_should_fail_to_parse() {
+        let mut command = String::from("ls >\n");
+        assert_eq!(
+            parse_command(&mut command).unwrap_err().kind(),
+            io::ErrorKind::InvalidInput
+        );
     }
 }
