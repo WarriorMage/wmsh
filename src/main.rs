@@ -1,12 +1,12 @@
 use wmsh::builtins::ExitSignal;
+use wmsh::history_manager::CommandHistory;
 use wmsh::io_redirection::RedirectInput;
 use wmsh::io_redirection::RedirectOutput;
 use wmsh::io_redirection::RedirectStage;
 use wmsh::userdetails::UserDetails;
-use wmsh::history_manager::CommandHistory;
 
 fn main() -> Result<(), String> {
-    let command_history : CommandHistory = CommandHistory::new();
+    let mut command_history: CommandHistory = CommandHistory::new();
     let userdetails = match UserDetails::build() {
         Ok(userdetails) => userdetails,
         Err(error) => {
@@ -19,8 +19,12 @@ fn main() -> Result<(), String> {
             return Err(error.to_string());
         }
 
-        let mut command = String::new();
-        let inputs = match wmsh::cmd_handler::parse_command(&mut command) {
+        if let Err(error) = wmsh::input_handler::handle_input(&mut command_history) {
+            return Err(error.to_string());
+        }
+
+        let command = command_history.get_last_command();
+        let inputs = match wmsh::cmd_handler::parse_command(command) {
             Ok(inputs) => inputs,
             Err(error) => {
                 eprintln!("{}", error.to_string());

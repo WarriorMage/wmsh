@@ -20,54 +20,51 @@ impl Drop for TerminalRawMode {
     }
 }
 
-fn clear_command(buffer: &mut String) -> Result<(), io::Error> {
-    while !buffer.is_empty() {
-        buffer.pop();
+fn handle_arrows(
+    command_history: &mut CommandHistory,
+    inc_or_dec: MovementType,
+) -> Result<(), io::Error> {
+    let buffer = command_history.get_curpos_command();
+    for _ in 0..buffer.len() {
         print!("\x08 \x08");
         io::stdout().flush()?;
     }
+
+    command_history.change_position(inc_or_dec);
+    print!("{}", command_history.get_curpos_command());
+    io::stdout().flush()?;
     Ok(())
 }
 
-fn retrieve_history_cmd(buffer: &mut String, command_history: &CommandHistory) {
-    let history_cmd = command_history.get_command();
-    buffer.push_str(history_cmd);
-    print!("{history_cmd}");
-}
-
-pub(crate) fn handle_input(
-    buffer: &mut String,
-    command_history: &mut CommandHistory,
-) -> Result<(), io::Error> {
+pub fn handle_input(command_history: &mut CommandHistory) -> Result<(), io::Error> {
     let _raw_mode = TerminalRawMode::raw_mode();
+
     loop {
+        let inserted_string = command_history.get_curinp_command();
+
         match event::read()? {
             Event::Key(key) => match key.code {
                 KeyCode::Char(cr) => {
-                    buffer.push(cr);
+                    inserted_string.push(cr);
                     print!("{}", cr);
                     io::stdout().flush()?;
                 }
                 KeyCode::Backspace => {
-                    if !buffer.is_empty() {
-                        buffer.pop();
+                    if !inserted_string.is_empty() {
+                        inserted_string.pop();
                         print!("\x08 \x08");
                         io::stdout().flush()?;
                     }
                 }
                 KeyCode::Up => {
-                    clear_command(buffer)?;
-                    command_history.change_position(MovementType::Decrement);
-                    retrieve_history_cmd(buffer, command_history);
+                    handle_arrows(command_history, MovementType::Decrement)?;
                 }
                 KeyCode::Down => {
-                    clear_command(buffer)?;
-                    command_history.change_position(MovementType::Increment);
-                    retrieve_history_cmd(buffer, command_history);
+                    handle_arrows(command_history, MovementType::Increment)?;
                 }
                 KeyCode::Enter => {
-                    command_history.insert(buffer.clone());
                     print!("\r\n");
+                    command_history.add_entry();
                     break;
                 }
                 _ => todo!(),

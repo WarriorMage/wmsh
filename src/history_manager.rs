@@ -18,26 +18,30 @@ impl CommandHistory {
             Ok(size_str) => size_str.parse().unwrap_or(500),
             Err(_) => 500,
         };
-        CommandHistory {
+
+        let mut new_history = CommandHistory {
             history: VecDeque::new(),
             position: 0,
             max_size,
-        }
+        };
+        new_history.add_entry();
+        new_history
     }
 
     // Use an env to check max size, default 500 assumed -- to implement
-    pub(crate) fn insert(&mut self, command: String) -> &str {
+    pub(crate) fn add_entry(&mut self) -> &str {
         if self.history.len() == self.max_size {
             self.history.pop_front();
         }
-        self.history.push_back(command);
-        self.position = self.history.len();
+        self.history.push_back(String::new());
+        self.position = self.history.len() - 1;
         self.history.back().expect("Can't be empty, just inserted")
     }
+
     pub(crate) fn change_position(&mut self, inc_or_dec: MovementType) {
         match inc_or_dec {
             MovementType::Increment => {
-                if self.position < self.history.len() {
+                if self.position < self.history.len() - 1 {
                     self.position += 1;
                 }
             }
@@ -48,10 +52,19 @@ impl CommandHistory {
             }
         }
     }
-    pub(crate) fn get_command(&self) -> &str {
+    pub(crate) fn get_curinp_command(&mut self) -> &mut String {
+        self.history
+            .get_mut(self.history.len() - 1)
+            .expect("self.history.len() - 1 is within valid bounds, as constructor inserts an element anyways")
+    }
+    pub(crate) fn get_curpos_command(&self) -> &String {
         self.history
             .get(self.position)
-            .expect("API makes sure position lies between 0 and length")
-            .as_str()
+            .expect("API guarantees position is within bounds.")
+    }
+    pub fn get_last_command(&mut self) -> &String {
+        self.history
+            .get(self.history.len() - 2)
+            .expect("Not meant to be used without atleast entering one command.")
     }
 }

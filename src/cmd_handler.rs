@@ -8,8 +8,6 @@ use std::{
 
 use crate::builtins::ExitSignal;
 use crate::userdetails::UserDetails;
-use crate::input_handler;
-use crate::history_manager::CommandHistory;
 
 const BUILT_IN_COMMANDS: [&str; 2] = ["cd", "exit"];
 const SPECIAL_CHARS: [char; 3] = ['<', '>', '|'];
@@ -19,10 +17,10 @@ pub fn print_user_details(userdetails: &UserDetails) -> Result<(), io::Error> {
     let display_path = path.to_string_lossy().into_owned();
 
     let home_directory = format!("/home/{}", userdetails.user_name);
-    let _ = display_path.replace(&home_directory, "~");
+    let display_path = display_path.replace(&home_directory, "~");
 
     print!(
-        "{}@{}:{}$ ",
+        "\x1b[32m{}@{}\x1b[0m:\x1b[33m{}\x1b[0m$ ",
         userdetails.user_name, userdetails.device_name, display_path
     );
     io::stdout().flush()?;
@@ -49,11 +47,7 @@ pub struct CommandList<'a> {
     pub commands: Vec<OperationList<'a>>,
 }
 
-pub fn parse_command(command: &mut String) -> Result<CommandList<'_>, io::Error> {
-    #[cfg(not(test))]
-    {
-        input_handler::handle_input(command, todo!())?;
-    }
+pub fn parse_command(command: &String) -> Result<CommandList<'_>, io::Error> {
     let command = command.trim();
     let mut objects: Vec<Cow<str>> = vec![];
     let mut separators: Vec<char> = vec![];
