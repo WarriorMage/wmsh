@@ -1,5 +1,4 @@
 use std::borrow::Cow;
-// use std::collections::HashMap;
 use std::error::Error;
 use std::process::Command;
 use std::{
@@ -9,6 +8,8 @@ use std::{
 
 use crate::builtins::ExitSignal;
 use crate::userdetails::UserDetails;
+use crate::input_handler;
+use crate::history_manager::CommandHistory;
 
 const BUILT_IN_COMMANDS: [&str; 2] = ["cd", "exit"];
 const SPECIAL_CHARS: [char; 3] = ['<', '>', '|'];
@@ -24,12 +25,8 @@ pub fn print_user_details(userdetails: &UserDetails) -> Result<(), io::Error> {
         "{}@{}:{}$ ",
         userdetails.user_name, userdetails.device_name, display_path
     );
-    io::stdout().flush().unwrap();
+    io::stdout().flush()?;
     Ok(())
-}
-
-fn handle_input(buffer: &mut String) -> Result<usize, io::Error> {
-    io::stdin().read_line(buffer)
 }
 
 #[derive(Debug)]
@@ -55,7 +52,7 @@ pub struct CommandList<'a> {
 pub fn parse_command(command: &mut String) -> Result<CommandList<'_>, io::Error> {
     #[cfg(not(test))]
     {
-        handle_input(command)?;
+        input_handler::handle_input(command, todo!())?;
     }
     let command = command.trim();
     let mut objects: Vec<Cow<str>> = vec![];
@@ -106,7 +103,9 @@ pub fn parse_command(command: &mut String) -> Result<CommandList<'_>, io::Error>
             separators = vec![];
         }
 
-        let valid_slice = remaining_slice.get(index + 1..).expect("get() here would at worst return empty \"\" ");
+        let valid_slice = remaining_slice
+            .get(index + 1..)
+            .expect("get() here would at worst return empty \"\" ");
         if !valid_slice.is_empty() {
             remaining_slice = valid_slice;
         } else {

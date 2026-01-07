@@ -3,8 +3,10 @@ use wmsh::io_redirection::RedirectInput;
 use wmsh::io_redirection::RedirectOutput;
 use wmsh::io_redirection::RedirectStage;
 use wmsh::userdetails::UserDetails;
+use wmsh::history_manager::CommandHistory;
 
 fn main() -> Result<(), String> {
+    let command_history : CommandHistory = CommandHistory::new();
     let userdetails = match UserDetails::build() {
         Ok(userdetails) => userdetails,
         Err(error) => {
