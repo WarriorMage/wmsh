@@ -47,7 +47,7 @@ pub struct CommandList<'a> {
     pub commands: Vec<OperationList<'a>>,
 }
 
-pub fn parse_command(command: &String) -> Result<CommandList<'_>, io::Error> {
+pub fn parse_command(command: &str) -> Result<CommandList<'_>, io::Error> {
     let command = command.trim();
     let mut objects: Vec<Cow<str>> = vec![];
     let mut separators: Vec<char> = vec![];

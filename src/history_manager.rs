@@ -7,13 +7,25 @@ pub struct CommandHistory {
     max_size: usize,
 }
 
+pub struct HistoryManager{
+    pub command_history: CommandHistory,
+    pub edit_buffer: String,
+}
+
+impl HistoryManager{
+    pub fn new() -> HistoryManager{
+        HistoryManager { command_history: CommandHistory::new(), edit_buffer: String::new() }
+    }
+}
+
+#[derive(PartialEq)]
 pub(crate) enum MovementType {
     Increment,
     Decrement,
 }
 
 impl CommandHistory {
-    pub fn new() -> CommandHistory {
+    fn new() -> CommandHistory {
         let max_size = match env::var("WMSHHISTSIZE") {
             Ok(size_str) => size_str.parse().unwrap_or(500),
             Err(_) => 500,
@@ -57,9 +69,9 @@ impl CommandHistory {
             .get_mut(self.history.len() - 1)
             .expect("self.history.len() - 1 is within valid bounds, as constructor inserts an element anyways")
     }
-    pub(crate) fn get_curpos_command(&self) -> &String {
+    pub(crate) fn get_curpos_command(&mut self) -> &mut String {
         self.history
-            .get(self.position)
+            .get_mut(self.position)
             .expect("API guarantees position is within bounds.")
     }
     pub fn get_last_command(&mut self) -> &String {
