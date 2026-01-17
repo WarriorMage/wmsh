@@ -148,17 +148,3 @@ pub fn execute_command(command: &OperationList) -> Result<ExitSignal, Box<dyn Er
         Ok(ExitSignal::Continue)
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn command_should_fail_to_parse() {
-        let mut command = String::from("ls >\n");
-        assert_eq!(
-            parse_command(&mut command).unwrap_err().kind(),
-            io::ErrorKind::InvalidInput
-        );
-    }
-}

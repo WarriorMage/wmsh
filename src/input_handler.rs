@@ -37,68 +37,69 @@ fn handle_arrows(
     Ok(())
 }
 
-fn move_cursor_position(cursor_pos: &mut Option<usize>, move_type: MovementType) {
-    match cursor_pos {
-        Some(x) => {
-            if move_type == MovementType::Decrement {
-                if *x > 0 {
-                    *x = *x - 1
-                }
-            } else {
-                *x = *x + 1
-            }
+fn move_cursor_position(cursor_pos: &mut usize, move_type: MovementType) {
+    if move_type == MovementType::Decrement {
+        if *cursor_pos > 0 {
+            *cursor_pos = *cursor_pos - 1
         }
-        None => unreachable!(
-            "Every loop iteration sets Some for cursor_pos and this function is only used inside it."
-        ),
+    } else {
+        *cursor_pos = *cursor_pos + 1
     }
-}
-
-fn clear_and_print() {
-    todo!();
 }
 
 pub fn handle_input(history_manager: &mut HistoryManager) -> Result<String, io::Error> {
     let _raw_mode = TerminalRawMode::raw_mode()?;
-    let mut cursor_pos = None;
+    let mut cursor_pos = 0;
+    let mut update_pos = true;
 
     loop {
         let inserted_string = &mut history_manager.edit_buffer;
-        cursor_pos = match cursor_pos {
-            Some(val) => Some(val),
-            None => Some(inserted_string.len()),
+        cursor_pos = match update_pos {
+            false => cursor_pos,
+            true => inserted_string.len(),
         };
-        
+        update_pos = false;
 
         match event::read()? {
             Event::Key(key) => match key.code {
                 KeyCode::Char(cr) => {
-                    inserted_string.insert(
-                        cursor_pos
-                            .expect("Cursor logic ensures the index lie within valid bounds."),
-                        cr,
-                    );
-                    print!("{}", cr);
+                    inserted_string.insert(cursor_pos, cr);
+                    // unwrap() with the same assertion as above.
+                    print!("{}", &inserted_string[cursor_pos..]);
+                    for _ in 0..inserted_string[cursor_pos..].len() - 1 {
+                        print!("\x1b[1D");
+                    }
                     move_cursor_position(&mut cursor_pos, MovementType::Increment);
                     io::stdout().flush()?;
                 }
                 KeyCode::Backspace => {
-                    if !inserted_string.is_empty() && cursor_pos > Some(0) {
-                        inserted_string.remove(
-                            cursor_pos.expect(
-                                "Right key logic ensures the cursor_pos will be within bounds.",
-                            ) - 1,
-                        );
-                        print!("\x1b[1D \x1b[1D");
+                    if cursor_pos > 0 {
+                        inserted_string.remove(cursor_pos - 1);
                         move_cursor_position(&mut cursor_pos, MovementType::Decrement);
+                        print!("\x1b[1D{} ", &inserted_string[cursor_pos..]);
+                        for _ in 0..=inserted_string[cursor_pos..].len() {
+                            print!("\x1b[1D");
+                        }
+                        io::stdout().flush()?;
+                    }
+                }
+                KeyCode::Delete => {
+                    if cursor_pos < inserted_string.len() {
+                        inserted_string.remove(cursor_pos);
+                        print!("{} ", &inserted_string[cursor_pos..]);
+                        for _ in 0..=inserted_string[cursor_pos..].len() {
+                            print!("\x1b[1D");
+                        }
                         io::stdout().flush()?;
                     }
                 }
                 KeyCode::Up => {
                     handle_arrows(history_manager, MovementType::Decrement)?;
+                    update_pos = true;
                 }
                 KeyCode::Down => {
                     handle_arrows(history_manager, MovementType::Increment)?;
+                    update_pos = true;
                 }
                 KeyCode::Enter => {
                     print!("\r\n");
@@ -111,22 +112,22 @@ pub fn handle_input(history_manager: &mut HistoryManager) -> Result<String, io::
                     return Ok(ret_string);
                 }
                 KeyCode::Left => {
-                    if cursor_pos > Some(0) {
+                    if cursor_pos > 0 {
                         print!("\x1b[1D");
                         move_cursor_position(&mut cursor_pos, MovementType::Decrement);
                         io::stdout().flush()?;
                     }
                 }
                 KeyCode::Right => {
-                    if cursor_pos < Some(inserted_string.len()) {
+                    if cursor_pos < inserted_string.len() {
                         print!("\x1b[1C");
                         move_cursor_position(&mut cursor_pos, MovementType::Increment);
                         io::stdout().flush()?;
                     }
                 }
-                _ => todo!(),
+                _ => todo!("Wait, I will implement this key soon!"),
             },
-            _ => todo!(),
+            _ => todo!("Non keyboard interaction like resizing has not been implemented yet."),
         }
     }
 }
