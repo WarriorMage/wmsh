@@ -6,6 +6,7 @@ use wmsh::io_redirection::RedirectStage;
 use wmsh::userdetails::UserDetails;
 
 fn main() -> Result<(), String> {
+    // Data structure to store all commands previously executed, along with traversal logic
     let mut command_history: HistoryManager = HistoryManager::new();
     let userdetails = match UserDetails::build() {
         Ok(userdetails) => userdetails,
@@ -18,10 +19,6 @@ fn main() -> Result<(), String> {
         if let Err(error) = wmsh::cmd_handler::print_user_details(&userdetails) {
             return Err(error.to_string());
         }
-
-        // if let Err(error) = wmsh::input_handler::handle_input(&mut command_history) {
-        //     return Err(error.to_string());
-        // }
 
         let command = match wmsh::input_handler::handle_input(&mut command_history) {
             Ok(command) => command,

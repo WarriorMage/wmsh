@@ -7,14 +7,17 @@ pub struct CommandHistory {
     max_size: usize,
 }
 
-pub struct HistoryManager{
+pub struct HistoryManager {
     pub command_history: CommandHistory,
     pub edit_buffer: String,
 }
 
-impl HistoryManager{
-    pub fn new() -> HistoryManager{
-        HistoryManager { command_history: CommandHistory::new(), edit_buffer: String::new() }
+impl HistoryManager {
+    pub fn new() -> HistoryManager {
+        HistoryManager {
+            command_history: CommandHistory::new(),
+            edit_buffer: String::new(),
+        }
     }
 }
 
@@ -46,6 +49,7 @@ impl CommandHistory {
             self.history.pop_front();
         }
         self.history.push_back(String::new());
+        // No matter where you are traversing, when a new entry is added come to the latest position.
         self.position = self.history.len() - 1;
         self.history.back().expect("Can't be empty, just inserted")
     }
@@ -64,19 +68,14 @@ impl CommandHistory {
             }
         }
     }
-    pub(crate) fn get_curinp_command(&mut self) -> &mut String {
+    pub(crate) fn get_mut_curinp_command(&mut self) -> &mut String {
         self.history
             .get_mut(self.history.len() - 1)
             .expect("self.history.len() - 1 is within valid bounds, as constructor inserts an element anyways")
     }
-    pub(crate) fn get_curpos_command(&mut self) -> &mut String {
+    pub(crate) fn get_mut_curpos_command(&mut self) -> &mut String {
         self.history
             .get_mut(self.position)
             .expect("API guarantees position is within bounds.")
-    }
-    pub fn get_last_command(&mut self) -> &String {
-        self.history
-            .get(self.history.len() - 2)
-            .expect("Not meant to be used without atleast entering one command.")
     }
 }

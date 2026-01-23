@@ -28,10 +28,10 @@ fn handle_arrows(
     for _ in 0..buffer.len() {
         print!("\x1b[1D \x1b[1D");
     }
-    *history_manager.command_history.get_curpos_command() = buffer.clone();
+    *history_manager.command_history.get_mut_curpos_command() = buffer.clone();
 
     history_manager.command_history.change_position(inc_or_dec);
-    history_manager.edit_buffer = history_manager.command_history.get_curpos_command().clone();
+    history_manager.edit_buffer = history_manager.command_history.get_mut_curpos_command().clone();
     print!("{}", history_manager.edit_buffer);
     io::stdout().flush()?;
     Ok(())
@@ -103,10 +103,10 @@ pub fn handle_input(history_manager: &mut HistoryManager) -> Result<String, io::
                 }
                 KeyCode::Enter => {
                     print!("\r\n");
-                    let current_command = history_manager.command_history.get_curpos_command();
+                    let current_command = history_manager.command_history.get_mut_curpos_command();
                     *current_command = history_manager.edit_buffer.clone();
                     let ret_string = current_command.clone();
-                    *history_manager.command_history.get_curinp_command() = current_command.clone();
+                    *history_manager.command_history.get_mut_curinp_command() = current_command.clone();
                     history_manager.edit_buffer.clear();
                     history_manager.command_history.add_entry();
                     return Ok(ret_string);

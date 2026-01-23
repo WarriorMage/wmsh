@@ -27,9 +27,28 @@ pub fn print_user_details(userdetails: &UserDetails) -> Result<(), io::Error> {
     Ok(())
 }
 
+enum Separators {
+    ParallelSeparator,
+    SequenceSeparator,
+    Redirector,
+}
+
+enum ParallelSeparator {
+    Pipe,
+}
+enum SequenceSeparator {
+    CombineAnd,
+    CombineOr,
+    CombineAlways,
+}
+enum Redirector {
+    RedirectIn,
+    RedirectOut,
+}
+
 #[derive(Debug)]
 pub struct OperationList<'a> {
-    pub(crate) objects: Vec<Cow<'a, str>>,
+    pub(crate) objects: Vec<Cow<'a, str>>, // Moo!
     pub(crate) separators: Vec<char>,
 }
 

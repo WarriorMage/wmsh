@@ -3,6 +3,7 @@ use std::os::fd::{FromRawFd, OwnedFd};
 use std::io;
 
 use rustix::io as rustixio;
+use rustix::pipe;
 use rustix::fs::OFlags;
 use rustix::fs::{self, Mode};
 
@@ -70,9 +71,11 @@ fn redirect_io_pre(
         '>' => (1, OFlags::WRONLY | OFlags::CREATE | OFlags::TRUNC),
         _ => unreachable!(),
     };
+
+
     let mut reg_stdio = ManuallyDrop::new(unsafe { OwnedFd::from_raw_fd(redirect_config.0) });
     let new_stdio = rustixio::dup(&*reg_stdio)?;
-
+pipe::pipe();
     let file_handle = fs::open(file, redirect_config.1, Mode::from_bits_truncate(0o644))?;
     rustixio::dup2(file_handle, &mut *reg_stdio)?;
     Ok((new_stdio, reg_stdio))

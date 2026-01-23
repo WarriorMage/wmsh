@@ -34,7 +34,7 @@ fn cd<'a>(command: &str) -> Result<(), CdError> {
     let path = command
         .split_whitespace()
         .nth(1)
-        .ok_or(CdError::NotEnoughArguments)?;
+        .unwrap_or("~");
     let path = path.replace("~", &env::var("HOME")?);
     env::set_current_dir(path)?;
     Ok(())
