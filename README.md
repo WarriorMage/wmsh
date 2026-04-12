@@ -12,15 +12,12 @@
 
 - Interactive shell prompt with user & directory display
 - Execution of external system commands
-- Built-in commands:
-  - `cd` (with `~` expansion)
-  - `exit`
+- Built-in commands
 - Input (`<`) and output (`>`) redirection
 - Pipelining (`|`) via temporary files
 - Command history navigation (↑ / ↓)
 - In-line editing with cursor movement (← / →)
 - Raw terminal mode handling
-- Configurable history size via environment variable
 
 ---
 
@@ -35,18 +32,19 @@
 
 ## 📁 Project Structure
 
+```
 wmsh/
 ├── src/
-│ ├── main.rs # Shell entry point and execution loop
-│ ├── lib.rs # Module declarations
-│ ├── userdetails.rs # User and device information
-│ ├── builtins.rs # Built-in shell commands
-│ ├── cmd_handler.rs # Command parsing and execution
-│ ├── input_handler.rs # Raw terminal input & editing
-│ ├── history_manager.rs # Command history management
-│ └── io_redirection.rs # I/O redirection logic
+│   ├── main.rs           # Shell entry point and execution loop
+│   ├── lib.rs            # Module declarations
+│   ├── userdetails.rs    # User and device information
+│   ├── builtins.rs       # Built-in shell commands
+│   ├── cmd_handler.rs    # Command parsing and execution
+│   ├── input_handler.rs  # Raw terminal input & editing
+│   ├── history_manager.rs # Command history management
+│   └── io_redirection.rs # I/O redirection logic
 └── Cargo.toml
-
+```
 
 ---
 
@@ -100,7 +98,7 @@ wmsh/
 - Pipes implemented via temporary files (not true UNIX pipes)
 - No background execution (`&`) yet
 - No signal handling (Ctrl+C, Ctrl+Z)
-- Limited special key support
+- Limited special key support (keys like TAB panic)
 - No globbing or variable expansion
 
 ---
