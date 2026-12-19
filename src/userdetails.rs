@@ -1,4 +1,5 @@
 use std::env::{self, VarError};
+use std::io::{self, Write};
 
 pub struct UserDetails {
     pub(crate) user_name: String,
@@ -19,5 +20,20 @@ impl UserDetails {
             user_name,
             device_name,
         })
+    }
+
+    pub fn print_user_details(&self) -> Result<(), io::Error> {
+        let path = env::current_dir()?;
+        let display_path = path.to_string_lossy().into_owned();
+
+        let home_directory = format!("/home/{}", self.user_name);
+        let display_path = display_path.replace(&home_directory, "~");
+
+        print!(
+            "\x1b[32m{}@{}\x1b[0m:\x1b[33m{}\x1b[0m$ ",
+            self.user_name, self.device_name, display_path
+        );
+        io::stdout().flush()?;
+        Ok(())
     }
 }
