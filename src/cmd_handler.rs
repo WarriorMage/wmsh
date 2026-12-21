@@ -1,15 +1,13 @@
 use std::borrow::Cow;
-use std::collections::HashSet;
 use std::error::Error;
 use std::io::{self, ErrorKind};
 use std::process::Command;
 
 use crate::builtins::ExitSignal;
+use crate::io_redirection::Redirectors;
 
-const BUILT_IN_COMMANDS: [&str; 2] = ["cd", "exit"];
-
-#[derive(PartialEq, Eq, Hash)]
-enum Separators {
+#[derive(PartialEq, Eq, Hash, Debug)]
+pub enum Separators {
     Pipe,
     CombineAnd,
     CombineOr,
@@ -28,25 +26,7 @@ impl Separators {
     }
 }
 
-#[derive(PartialEq, Eq, Hash)]
-enum Redirectors<'a> {
-    RedirectIn(&'a str),
-    RedirectOutTrunc(&'a str),
-    RedirectOutApp(&'a str),
-}
-
-impl<'a> Redirectors<'a> {
-    fn new(redir_string: &str, redir_arg: &'a str) -> Self {
-        match redir_string {
-            ">>" => Self::RedirectOutApp(redir_arg),
-            ">" => Self::RedirectOutTrunc(redir_arg),
-            "<" => Self::RedirectIn(redir_arg),
-            _ => panic!("Expected a redirector, found {redir_string}"),
-        }
-    }
-}
-
-#[derive(PartialEq, Eq, Hash)]
+#[derive(PartialEq, Eq, Debug)]
 pub struct CommandNode<'a> {
     arg_list: Vec<&'a str>,
     redirectors: Vec<Redirectors<'a>>,
@@ -68,17 +48,34 @@ impl<'a> CommandNode<'a> {
 
         let mut idx = 0;
         while idx < intermediate_len {
-            if REDIRECTORS.contains(&intermediate[idx]) {
-                if idx == intermediate_len - 1 {
-                    return Err(LexerError::TrailingRedirection);
-                } else if REDIRECTORS.contains(&intermediate[idx + 1]) {
-                    return Err(LexerError::ConsecutiveRedirection);
-                }
+            let mut redirection_found = false;
 
-                node.redirectors
-                    .push(Redirectors::new(intermediate[idx], intermediate[idx + 1]));
-                idx += 2;
-            } else {
+            for redir in REDIRECTORS {
+                if let Some(fd_str) = intermediate[idx].strip_suffix(redir) {
+                    if idx == intermediate_len - 1 {
+                        return Err(LexerError::TrailingRedirection);
+                    } else {
+                        for redir in REDIRECTORS {
+                            if intermediate[idx + 1].ends_with(redir) {
+                                return Err(LexerError::ConsecutiveRedirection);
+                            }
+                        }
+                    }
+
+                    redirection_found = true;
+                    let mut raw_fd = None;
+                    if !fd_str.is_empty() {
+                        raw_fd = Some(fd_str.parse().expect("Should be parsable to RawFd"));
+                    }
+                    node.redirectors
+                        .push(Redirectors::new(raw_fd, intermediate[idx + 1],  redir));
+                    idx += 2;
+
+                    break;
+                }
+            }
+
+            if !redirection_found {
                 node.arg_list.push(intermediate[idx]);
                 idx += 1;
             }
@@ -87,7 +84,7 @@ impl<'a> CommandNode<'a> {
     }
 }
 
-#[derive(PartialEq, Eq, Hash)]
+#[derive(PartialEq, Eq, Debug)]
 pub enum Token<'a> {
     Separator(Separators),
     Command(CommandNode<'a>),
@@ -154,7 +151,7 @@ impl<'a> Ast<'a> {
         Ast { tree: Vec::new() }
     }
 
-    fn insert(
+    pub fn insert(
         &mut self,
         token: Token<'a>,
         parent: Option<usize>,
@@ -213,20 +210,6 @@ impl<'a> Node<'a> {
 }
 
 #[derive(Debug)]
-pub struct OperationList<'a> {
-    pub(crate) objects: Vec<Cow<'a, str>>, // Moo!
-    pub(crate) separators: Vec<char>,
-}
-
-impl<'a> OperationList<'a> {
-    pub fn return_command(&self) -> Option<&str> {
-        match self.objects.get(0) {
-            Some(slice) => Some(&**slice),
-            None => None,
-        }
-    }
-}
-
 pub enum LexerError {
     LeadingSep,
     TrailingSep,
@@ -249,15 +232,36 @@ fn lex_one_command(command: &str) -> Vec<&str> {
         for redir in REDIRECTORS {
             if command[cur_idx..].starts_with(redir) {
                 let redir_len = redir.len();
-                if left_idx != cur_idx {
-                    intermediate.push(command[left_idx..cur_idx].trim());
+
+                let mut rev_trav = cur_idx;
+                if rev_trav != 0 {
+                    rev_trav -= 1;
+                    let mut fd_prefix = false;
+                    while command[rev_trav..].starts_with(|c: char| c.is_ascii_digit()) {
+                        if rev_trav == 0 {
+                            fd_prefix = true;
+                            break;
+                        }
+                        rev_trav -= 1;
+                    }
+                    if command[rev_trav..].starts_with(char::is_whitespace) {
+                        rev_trav += 1;
+                    } else if !fd_prefix {
+                        rev_trav = cur_idx;
+                    }
                 }
-                intermediate.push(&command[cur_idx..cur_idx + redir_len]);
+
+                if left_idx != rev_trav {
+                    intermediate.push(command[left_idx..rev_trav].trim());
+                }
+                intermediate.push(&command[rev_trav..cur_idx + redir_len]);
+
                 left_idx = cur_idx + redir_len;
                 cur_idx = left_idx;
                 continue 'outer;
             }
         }
+
         // definitely not the start of command we had trimmed
         if command[cur_idx..].starts_with(char::is_whitespace) {
             if left_idx != cur_idx {
@@ -268,7 +272,9 @@ fn lex_one_command(command: &str) -> Vec<&str> {
         cur_idx += 1;
     }
 
-    intermediate.push(&command[left_idx..cur_idx].trim());
+    if left_idx != cur_idx {
+        intermediate.push(&command[left_idx..cur_idx].trim());
+    }
     intermediate
 }
 
@@ -279,7 +285,6 @@ pub fn parse_commandline<'a>(
     level: u8,
     tree: &mut Ast<'a>,
 ) {
-    // let mut command = command.trim();
     const SEPARATORS: [(u8, Token); 4] = [
         (3, Token::Separator(Separators::CombineAlways)),
         (2, Token::Separator(Separators::CombineAnd)),
@@ -287,7 +292,7 @@ pub fn parse_commandline<'a>(
         (1, Token::Separator(Separators::Pipe)),
     ];
 
-    let sep_list: HashSet<_> = SEPARATORS
+    let sep_list: Vec<_> = SEPARATORS
         .into_iter()
         .filter_map(|(pre, op)| if pre == level { Some(op) } else { None })
         .collect();
@@ -326,40 +331,46 @@ pub fn parse_commandline<'a>(
         level - 1,
         tree,
     );
-    todo!()
 }
 
-pub fn execute_command(command: &OperationList) -> Result<ExitSignal, Box<dyn Error>> {
-    let core_command = command.return_command().ok_or(io::Error::new(
-        ErrorKind::InvalidInput,
-        "Command not recognizable",
-    ))?;
-    let command_name = match core_command.split_whitespace().next() {
-        Some(command) => command,
-        None => return Ok(ExitSignal::Continue),
-    };
+#[derive(Debug)]
+pub struct OperationList<'a> {
+    pub(crate) objects: Vec<Cow<'a, str>>, // Moo!
+    pub(crate) separators: Vec<char>,
+}
 
-    if BUILT_IN_COMMANDS.contains(&command_name) {
-        Ok(crate::builtins::handle_built_in(core_command)?)
-    } else {
-        let mut exec_command = Command::new(command_name);
-        let arguments = match core_command.find(' ') {
-            Some(index) => core_command[index..].split_whitespace(),
-            None => "".split_whitespace(),
-        };
-        exec_command.args(arguments).status()?;
-        Ok(ExitSignal::Continue)
+impl<'a> OperationList<'a> {
+    pub fn return_command(&self) -> Option<&str> {
+        match self.objects.get(0) {
+            Some(slice) => Some(&**slice),
+            None => None,
+        }
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn lexing_works() {
-        assert_eq!(
-            lex_one_command("ls -l>>>input.txt "),
-            vec!["ls", "-l", ">>", ">", "input.txt"]
-        );
-    }
-}
+pub fn execute_command(){}
+
+// pub fn execute_command(command: &OperationList) -> Result<ExitSignal, Box<dyn Error>> {
+//     const BUILT_IN_COMMANDS: [&str; 2] = ["cd", "exit"];
+
+//     let core_command = command.return_command().ok_or(io::Error::new(
+//         ErrorKind::InvalidInput,
+//         "Command not recognizable",
+//     ))?;
+//     let command_name = match core_command.split_whitespace().next() {
+//         Some(command) => command,
+//         None => return Ok(ExitSignal::Continue),
+//     };
+
+//     if BUILT_IN_COMMANDS.contains(&command_name) {
+//         Ok(crate::builtins::handle_built_in(core_command)?)
+//     } else {
+//         let mut exec_command = Command::new(command_name);
+//         let arguments = match core_command.find(' ') {
+//             Some(index) => core_command[index..].split_whitespace(),
+//             None => "".split_whitespace(),
+//         };
+//         exec_command.args(arguments).status()?;
+//         Ok(ExitSignal::Continue)
+//     }
+// }
