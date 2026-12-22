@@ -7,8 +7,8 @@ use rustix::io as rustixio;
 
 #[derive(PartialEq, Eq, Debug)]
 pub struct Redirectors<'a> {
-    redir_src: RawFd,
-    redir_dest: &'a str, // the file
+    target_fd: RawFd,
+    file_path: &'a str, // the file
     redir_type: RedirectorType,
 }
 
@@ -20,15 +20,15 @@ pub enum RedirectorType {
 }
 
 impl<'a> Redirectors<'a> {
-    pub fn new(redir_src: Option<RawFd>, redir_dest: &'a str, redir_type_str: &str) -> Self {
+    pub fn new(target_fd: Option<RawFd>, file_path: &'a str, redir_type_str: &str) -> Self {
         Self {
-            redir_src: redir_src.unwrap_or_else(|| match redir_type_str {
+            target_fd: target_fd.unwrap_or_else(|| match redir_type_str {
                 ">>" => 1,
                 ">" => 1,
                 "<" => 0,
                 _ => panic!("Expected a redirector, found {redir_type_str}"),
             }),
-            redir_dest,
+            file_path,
             redir_type: match redir_type_str {
                 ">>" => RedirectorType::RedirectOutApp,
                 ">" => RedirectorType::RedirectOutTrunc,
@@ -38,12 +38,12 @@ impl<'a> Redirectors<'a> {
         }
     }
 
-    pub fn get_src(&self) -> RawFd{
-        self.redir_src
+    pub fn get_targetfd(&self) -> RawFd {
+        self.target_fd
     }
 
-    pub fn get_dest(&self) -> &str {
-        self.redir_dest
+    pub fn get_filepath(&self) -> &str {
+        self.file_path
     }
 
     pub fn get_type(&self) -> RedirectorType {
@@ -78,7 +78,7 @@ fn one_redirection(redir: Redirectors) -> io::Result<Backup> {
         RedirectorType::RedirectOutApp => OFlags::WRONLY | OFlags::CREATE | OFlags::APPEND,
     };
 
-    let target_fd = redir.get_src();
+    let target_fd = redir.get_targetfd();
     let mut backup_fd = None;
 
     if is_fd_open(target_fd)? {
@@ -89,7 +89,7 @@ fn one_redirection(redir: Redirectors) -> io::Result<Backup> {
         backup_fd = Some(unsafe { OwnedFd::from_raw_fd(backup_fd_raw) });
     }
 
-    let file_fd = fs::open(redir.get_dest(), flags, Mode::from_bits_truncate(0o666))?; // file_fd: fd got after opening the file
+    let file_fd = fs::open(redir.get_filepath(), flags, Mode::from_bits_truncate(0o666))?; // file_fd: fd got after opening the file
     if unsafe { libc::dup2(file_fd.as_raw_fd(), target_fd) } == -1 {
         return Err(io::Error::last_os_error());
     };
