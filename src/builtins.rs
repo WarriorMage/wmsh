@@ -1,6 +1,8 @@
 use std::{env, error::Error, io};
 use thiserror::Error;
 
+pub(crate) const BUILT_INS: [&str; 2] = ["cd", "exit"];
+
 #[warn(unused_must_use)]
 pub enum ExitSignal {
     Exit,

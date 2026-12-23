@@ -9,9 +9,9 @@ use rustix::fs::{Mode, OFlags};
 use rustix::process::{self, WaitOptions};
 use rustix::termios::Pid;
 
-use crate::parser::{Ast, Node};
-use crate::tokenizer::{Separators, SingleCommand, Token};
 use crate::io_redirection::RedirectorType;
+use crate::parser::{Ast, Combiner, Node};
+use crate::tokenizer::SingleCommand;
 
 unsafe extern "C" {
     static mut environ: *mut *mut libc::c_char;
@@ -132,49 +132,45 @@ fn spawnp(exec_path: &str, file_actions: &PosixFileActions, argv: &[&str]) -> io
     }
 }
 
-fn execute_node(node: &Node<'_>, tree: &Ast<'_>) {
-    let token = node.get_token();
-    match token {
-        Token::Separator(Separators::Pipe) => {
-            rustix::pipe::pipe();
-            todo!("lemme think about pipe logic")
-        }
-        Token::Separator(sep) => {
-            execute_node(&tree.get_tree()[node.left.unwrap()], tree);
-            match sep {
-                Separators::CombineAlways => {}
-                Separators::CombineAnd => {}
-                Separators::CombineOr => {}
-                Separators::Pipe => unreachable!("covered earlier"),
+fn execute_node(idx: usize, tree: &Ast<'_>) -> i32 {
+    let arena = tree.tree();
+    let node = &arena[idx];
+    match node {
+        Node::CombinerNode {
+            combiner,
+            left,
+            right,
+        } => {
+            let left_status = execute_node(*left, tree);
+            match combiner {
+                Combiner::CombineAlways => execute_node(*right, tree),
+                Combiner::CombineAnd => {
+                    if left_status != 0 {
+                        left_status
+                    } else {
+                        execute_node(*right, tree)
+                    }
+                }
+                Combiner::CombineOr => {
+                    if left_status == 0 {
+                        left_status
+                    } else {
+                        execute_node(*right, tree)
+                    }
+                }
             }
         }
-        _ => {}
+        Node::CommandNode(cmd) => {
+            todo!()
+        }
+        Node::PipelineNode { pipeline } => todo!(),
     }
 }
 
-pub fn execute_command_line(ast: &Ast<'_>) {
-    let tree = ast.get_tree();
-    if tree.is_empty() {
-        return;
-    }
-
-    let cur_index = Ast::ROOT_IDX;
-    let item = &tree[cur_index];
-    let token = item.get_token();
-    match token {
-        Token::Separator(Separators::Pipe) => {
-            rustix::pipe::pipe();
-            todo!("lemme think about pipe logic")
-        }
-        Token::Separator(sep) => {
-            1;
-            match sep {
-                Separators::CombineAlways => {}
-                Separators::CombineAnd => {}
-                Separators::CombineOr => {}
-                Separators::Pipe => unreachable!("covered earlier"),
-            }
-        }
-        _ => {}
+pub fn execute_command_line(ast: &Ast<'_>) -> i32 {
+    if ast.tree().is_empty() {
+        0
+    } else {
+        execute_node(ast.root().expect("non empty tree"), ast)
     }
 }
