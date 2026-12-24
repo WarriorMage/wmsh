@@ -1,43 +1,59 @@
-use std::{env, error::Error, io};
-use thiserror::Error;
+use std::env;
+use std::process;
 
-pub(crate) const BUILT_INS: [&str; 2] = ["cd", "exit"];
+pub(crate) const BUILTINS: [&str; 2] = ["cd", "exit"];
 
-#[warn(unused_must_use)]
-pub enum ExitSignal {
-    Exit,
-    Continue,
-}
-
-pub(crate) fn handle_built_in<'a>(command: &str) -> Result<ExitSignal, Box<dyn Error>> {
-    match command
-        .split_whitespace()
-        .next()
-        .expect("No command case handled in execute_command()")
-    {
-        "cd" => cd(command)?,
-        "exit" => return Ok(ExitSignal::Exit),
-        _ => unreachable!(),
+pub fn handle_built_ins(command: &[&str]) -> i32 {
+    match command[0] {
+        "cd" => cd(command),
+        "exit" => exit(command),
+        _ => unreachable!("other commands shouldn't have entered this fn"),
     };
-    Ok(ExitSignal::Continue)
+    todo!()
 }
 
-#[derive(Debug, Error)]
-enum CdError {
-    #[error("cd: Not Enough Arguments")]
-    NotEnoughArguments,
-    #[error("cd: Can't find location of HOME")]
-    HomeError(#[from] env::VarError),
-    #[error(transparent)]
-    Io(#[from] io::Error),
+fn cd(command: &[&str]) -> i32 {
+    if command.len() > 2 {
+        eprintln!("wmsh: cd - too many arguments");
+        return 2;
+    }
+    let target_path = command.get(1);
+
+    let target_path = match target_path {
+        Some(&path) => path.into(),
+        None => {
+            let Some(path) = env::var_os("HOME") else {
+                eprintln!("wmsh: cd - HOME not set");
+                return 1;
+            };
+            path
+        }
+    };
+
+    match env::set_current_dir(&target_path) {
+        Ok(_) => 0,
+        Err(e) => {
+            eprintln!("wmsh: cd {} - {e}", target_path.to_string_lossy());
+            1
+        }
+    }
 }
 
-fn cd<'a>(command: &str) -> Result<(), CdError> {
-    let path = command
-        .split_whitespace()
-        .nth(1)
-        .unwrap_or("~");
-    let path = path.replace("~", &env::var("HOME")?);
-    env::set_current_dir(path)?;
-    Ok(())
+fn exit(command: &[&str]) -> i32 {
+    if command.len() > 2 {
+        eprintln!("wmsh: exit - too many arguments");
+        return 2;
+    }
+    let code = if command.len() == 1 {
+        0
+    } else {
+        match command[1].parse::<i32>() {
+            Ok(num) => num,
+            Err(e) => {
+                eprintln!("wmsh: exit - {e}");
+                return 1;
+            }
+        }
+    };
+    process::exit(code)
 }

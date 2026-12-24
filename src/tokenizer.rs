@@ -1,4 +1,4 @@
-use crate::io_redirection::Redirectors;
+use crate::io_redirection::Redirector;
 
 #[derive(Debug)]
 pub enum LexerError {
@@ -7,6 +7,7 @@ pub enum LexerError {
     TrailingRedirection,
     ConsecutiveSep,
     ConsecutiveRedirection,
+    ContainsNul,
 }
 
 fn lex_one_command(command: &str) -> Vec<&str> {
@@ -76,9 +77,12 @@ pub enum Token<'a> {
 }
 
 impl<'a> Token<'a> {
-    fn tokenize_command_line(command: &'a str) -> Result<Vec<Self>, LexerError> {
+    pub fn tokenize_command_line(command: &'a str) -> Result<Vec<Self>, LexerError> {
         if command.is_empty() {
             return Ok(Vec::new());
+        }
+        if command.as_bytes().contains(&0){ // any valid token must not contain \0
+            return Err(LexerError::ContainsNul);
         }
 
         const DELIMITERS: [&str; 4] = ["&&", "||", ";", "|"];
@@ -148,7 +152,7 @@ impl Separators {
 #[derive(PartialEq, Eq, Debug)]
 pub struct SingleCommand<'a> {
     arg_list: Vec<&'a str>,
-    redirectors: Vec<Redirectors<'a>>,
+    redirectors: Vec<Redirector<'a>>,
 }
 
 impl<'a> SingleCommand<'a> {
@@ -162,7 +166,7 @@ impl<'a> SingleCommand<'a> {
     pub fn arg_list(&self) -> &[&str] {
         &self.arg_list
     }
-    pub fn redirectors(&self) -> &[Redirectors<'_>] {
+    pub fn redirectors(&self) -> &[Redirector<'_>] {
         &self.redirectors
     }
 
@@ -194,7 +198,7 @@ impl<'a> SingleCommand<'a> {
                         raw_fd = Some(fd_str.parse().expect("Should be parsable to RawFd"));
                     }
                     node.redirectors
-                        .push(Redirectors::new(raw_fd, intermediate[idx + 1], redir));
+                        .push(Redirector::new(raw_fd, intermediate[idx + 1], redir));
                     idx += 2;
 
                     break;

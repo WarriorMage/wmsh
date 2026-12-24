@@ -1,96 +1,52 @@
 use std::ffi::CString;
 use std::io;
-use std::mem::MaybeUninit;
+use std::io::ErrorKind;
+use std::process as std_process;
 use std::ptr;
 use std::str::FromStr;
 
-use rustix::fd::RawFd;
-use rustix::fs::{Mode, OFlags};
 use rustix::process::{self, WaitOptions};
 use rustix::termios::Pid;
 
-use crate::io_redirection::RedirectorType;
 use crate::parser::{Ast, Combiner, Node};
 use crate::tokenizer::SingleCommand;
+use crate::{builtins, io_redirection};
 
 unsafe extern "C" {
     static mut environ: *mut *mut libc::c_char;
 }
 
-struct PosixFileActions {
-    file_actions: libc::posix_spawn_file_actions_t,
+fn exec_ext_command(arg_list: &[&str]) -> i32 {
+    let arg_list = arg_list
+        .iter()
+        .map(|&s| CString::from_str(s).expect("command can't contain NUL"))
+        .collect::<Vec<_>>();
+
+    let mut arg_list = arg_list.iter().map(|s| s.as_ptr()).collect::<Vec<_>>();
+    arg_list.push(ptr::null());
+    let file = arg_list[0];
+    let arg_list = arg_list.as_ptr();
+
+    unsafe { libc::execvpe(file, arg_list, environ as *const *const libc::c_char) };
+    let e = io::Error::last_os_error();
+    eprintln!("wmsh: {e}");
+
+    match e.kind() {
+        ErrorKind::NotFound | ErrorKind::NotADirectory => 127,
+        _ => 126,
+    }
 }
 
-impl PosixFileActions {
-    pub fn build() -> io::Result<Self> {
-        let mut actions: MaybeUninit<libc::posix_spawn_file_actions_t> = MaybeUninit::uninit();
-        let rc = unsafe { libc::posix_spawn_file_actions_init(actions.as_mut_ptr()) };
-        if rc == 0 {
-            Ok(Self {
-                file_actions: unsafe { actions.assume_init() },
-            })
-        } else {
-            Err(io::Error::from_raw_os_error(rc))
+fn wait_and_reap(pid: Pid) -> io::Result<i32> {
+    let (_, status) = loop {
+        match process::waitpid(Some(pid), WaitOptions::empty()) {
+            Err(e) => match e.kind() {
+                ErrorKind::Interrupted => continue,
+                _ => return Err(e.into()),
+            },
+            Ok(status) => break status.expect("blocking wait should return Some"),
         }
-    }
-
-    pub fn add_open(
-        &mut self,
-        fd: RawFd,
-        file_path: &str,
-        flags: OFlags,
-        mode: Mode,
-    ) -> io::Result<()> {
-        let file_path = CString::from_str(file_path)?; // implements From ig
-        let file_path = file_path.as_ptr();
-
-        let rc = unsafe {
-            libc::posix_spawn_file_actions_addopen(
-                &mut self.file_actions,
-                fd,
-                file_path,
-                flags.bits() as libc::c_int,
-                mode.bits(),
-            )
-        };
-        if rc == 0 {
-            Ok(())
-        } else {
-            Err(io::Error::from_raw_os_error(rc))
-        }
-    }
-}
-
-impl Drop for PosixFileActions {
-    fn drop(&mut self) {
-        unsafe { libc::posix_spawn_file_actions_destroy(&mut self.file_actions) };
-    }
-}
-
-fn execute_one_ext_command(command: &SingleCommand<'_>) -> io::Result<i32> {
-    let mut file_actions = PosixFileActions::build()?;
-
-    for redirection in command.redirectors() {
-        let file_path = redirection.get_filepath();
-        let target_fd = redirection.get_targetfd();
-        let flags = match redirection.get_type() {
-            RedirectorType::RedirectIn => OFlags::RDONLY,
-            RedirectorType::RedirectOutTrunc => OFlags::WRONLY | OFlags::CREATE | OFlags::TRUNC,
-            RedirectorType::RedirectOutApp => OFlags::WRONLY | OFlags::CREATE | OFlags::APPEND,
-        };
-        let mode = Mode::from_bits_truncate(0o666);
-
-        file_actions.add_open(target_fd, file_path, flags, mode)?;
-    }
-
-    let child_pid = spawnp(
-        command.arg_list().get(0).expect("external command exists"),
-        &file_actions,
-        command.arg_list(),
-    )?;
-
-    let (_, status) = process::waitpid(Some(child_pid), WaitOptions::empty())?
-        .expect("blocking wait always returns Some");
+    };
 
     Ok(if let Some(exit_status) = status.exit_status() {
         exit_status
@@ -101,34 +57,32 @@ fn execute_one_ext_command(command: &SingleCommand<'_>) -> io::Result<i32> {
     })
 }
 
-fn spawnp(exec_path: &str, file_actions: &PosixFileActions, argv: &[&str]) -> io::Result<Pid> {
-    let exec_path = CString::from_str(exec_path)?;
-    let exec_path = exec_path.as_ptr(); // shadowing does not drop the previous value
+fn forkexec_one_command(command: &SingleCommand<'_>) -> io::Result<Pid> {
+    let pid = unsafe { libc::fork() };
 
-    let mut c_arg_vec = Vec::new();
-    let mut c_ptr_vec = Vec::new();
-    for &arg in argv {
-        let c_arg = CString::from_str(arg)?;
-        c_ptr_vec.push(c_arg.as_ptr() as *mut libc::c_char);
-        c_arg_vec.push(c_arg);
-    }
-    c_ptr_vec.push(ptr::null_mut());
+    if pid < 0 {
+        return Err(io::Error::last_os_error());
+    } else if pid == 0 {
+        // child
+        match io_redirection::setup_redirections(command.redirectors(), false) {
+            Ok(b) => b,
+            Err(e) => {
+                eprintln!("wmsh: {e}");
+                std_process::exit(1);
+            }
+        };
 
-    let mut pid: libc::pid_t = 0;
-    let rc = unsafe {
-        libc::posix_spawnp(
-            &mut pid,
-            exec_path,
-            &file_actions.file_actions,
-            ptr::null(),
-            c_ptr_vec.as_ptr(),
-            environ,
-        )
-    };
-    if rc == 0 {
-        Ok(Pid::from_raw(pid).expect("successful spawn should give non zero pid"))
+        let arg_list = command.arg_list();
+        std_process::exit(if arg_list.is_empty() {
+            0
+        } else if builtins::BUILTINS.contains(&arg_list[0]) {
+            builtins::handle_built_ins(arg_list)
+        } else {
+            exec_ext_command(arg_list)
+        });
     } else {
-        Err(io::Error::from_raw_os_error(rc))
+        // parent just returns
+        Ok(Pid::from_raw(pid).expect("parent gets non zero pid from fork"))
     }
 }
 
@@ -161,9 +115,44 @@ fn execute_node(idx: usize, tree: &Ast<'_>) -> i32 {
             }
         }
         Node::CommandNode(cmd) => {
+            let arg_list = cmd.arg_list();
+            let redirs = cmd.redirectors();
+            if arg_list.is_empty() || builtins::BUILTINS.contains(&arg_list[0]) {
+                let backup = match io_redirection::setup_redirections(redirs, true) {
+                    Ok(b) => b,
+                    Err(e) => {
+                        eprintln!("wmsh: {e}");
+                        return 1;
+                    }
+                }
+                .expect("save_backup is true");
+
+                let mut ret = 0;
+                if !arg_list.is_empty() {
+                    ret = builtins::handle_built_ins(arg_list);
+                }
+                io_redirection::restore_redirections(backup);
+                ret
+            } else {
+                match forkexec_one_command(cmd) {
+                    Ok(pid) => match wait_and_reap(pid) {
+                        Ok(ret) => ret,
+                        Err(e) => {
+                            eprintln!("wmsh: {e}");
+                            1
+                        }
+                    },
+                    Err(e) => {
+                        eprintln!("wmsh: {e}");
+                        1
+                    }
+                }
+            }
+        }
+        Node::PipelineNode { pipeline } => {
+            let pipeline_len = pipeline.len();
             todo!()
         }
-        Node::PipelineNode { pipeline } => todo!(),
     }
 }
 

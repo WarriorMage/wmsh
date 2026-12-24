@@ -5,7 +5,7 @@ use rustix::fs::OFlags;
 use rustix::fs::{self, Mode};
 
 #[derive(PartialEq, Eq, Debug)]
-pub struct Redirectors<'a> {
+pub struct Redirector<'a> {
     target_fd: RawFd,
     file_path: &'a str, // the file
     redir_type: RedirectorType,
@@ -18,7 +18,7 @@ pub enum RedirectorType {
     RedirectOutApp,
 }
 
-impl<'a> Redirectors<'a> {
+impl<'a> Redirector<'a> {
     pub fn new(target_fd: Option<RawFd>, file_path: &'a str, redir_type_str: &str) -> Self {
         Self {
             target_fd: target_fd.unwrap_or_else(|| match redir_type_str {
@@ -70,7 +70,7 @@ pub struct Backup {
     backup_fd: Option<OwnedFd>,
 }
 
-fn one_redirection(redir: Redirectors) -> io::Result<Backup> {
+fn one_redirection(redir: &Redirector, backup: bool) -> io::Result<Option<Backup>> {
     let flags = match redir.get_type() {
         RedirectorType::RedirectIn => OFlags::RDONLY,
         RedirectorType::RedirectOutTrunc => OFlags::WRONLY | OFlags::CREATE | OFlags::TRUNC,
@@ -80,7 +80,7 @@ fn one_redirection(redir: Redirectors) -> io::Result<Backup> {
     let target_fd = redir.get_targetfd();
     let mut backup_fd = None;
 
-    if is_fd_open(target_fd)? {
+    if backup && is_fd_open(target_fd)? {
         let backup_fd_raw = unsafe { libc::dup(target_fd) };
         if backup_fd_raw == -1 {
             return Err(io::Error::last_os_error());
@@ -92,17 +92,28 @@ fn one_redirection(redir: Redirectors) -> io::Result<Backup> {
     if unsafe { libc::dup2(file_fd.as_raw_fd(), target_fd) } == -1 {
         return Err(io::Error::last_os_error());
     };
-    Ok(Backup {
-        original_fd: target_fd,
-        backup_fd,
+    Ok(if backup {
+        Some(Backup {
+            original_fd: target_fd,
+            backup_fd,
+        })
+    } else {
+        None
     })
 }
 
-pub fn setup_redirections(redirs: Vec<Redirectors>, save_backup: bool) -> io::Result<Vec<Backup>> {
+pub fn setup_redirections(
+    redirs: &[Redirector],
+    save_backup: bool,
+) -> io::Result<Option<Vec<Backup>>> {
     let mut backup_vec = Vec::new();
     for redir in redirs {
-        let backup_info = match one_redirection(redir) {
-            Ok(x) => x,
+        match one_redirection(redir, save_backup) {
+            Ok(x) => {
+                if let Some(backup_info) = x {
+                    backup_vec.push(backup_info);
+                }
+            }
             Err(e) => {
                 if save_backup {
                     restore_redirections(backup_vec);
@@ -110,13 +121,11 @@ pub fn setup_redirections(redirs: Vec<Redirectors>, save_backup: bool) -> io::Re
                 return Err(e);
             }
         };
-
-        backup_vec.push(backup_info);
     }
-    Ok(backup_vec)
+    Ok(if save_backup { Some(backup_vec) } else { None })
 }
 
-fn restore_redirections(backups: Vec<Backup>) {
+pub fn restore_redirections(backups: Vec<Backup>) {
     for backup in backups.into_iter().rev() {
         if let Some(backup_fd) = backup.backup_fd {
             if unsafe { libc::dup2(backup_fd.as_raw_fd(), backup.original_fd) } == -1 {
