@@ -26,7 +26,7 @@ pub enum Node<'a> {
         right: usize,
     },
     PipelineNode {
-        pipeline: Vec<usize>,
+        pipeline: Vec<SingleCommand<'a>>,
     },
     CommandNode(SingleCommand<'a>),
 }
@@ -58,7 +58,7 @@ impl<'a> Ast<'a> {
     }
 }
 
-fn build_pipeline<'a>(command_line: Vec<Token<'a>>, tree: &mut Ast<'a>) -> Vec<usize> {
+fn build_pipeline<'a>(command_line: Vec<Token<'a>>) -> Vec<SingleCommand<'a>> {
     let cmd_iter = command_line.into_iter().filter_map(|tok| match tok {
         Token::Command(cmd_node) => Some(cmd_node),
         Token::Separator(Separators::Pipe) => None,
@@ -66,7 +66,7 @@ fn build_pipeline<'a>(command_line: Vec<Token<'a>>, tree: &mut Ast<'a>) -> Vec<u
     });
     let mut pipeline_vec = Vec::new();
     for cmd in cmd_iter {
-        pipeline_vec.push(tree.insert(Node::CommandNode(cmd)));
+        pipeline_vec.push(cmd);
     }
     pipeline_vec
 }
@@ -74,9 +74,11 @@ fn build_pipeline<'a>(command_line: Vec<Token<'a>>, tree: &mut Ast<'a>) -> Vec<u
 // Input should be a non empty command line
 fn parse_subtree<'a>(mut command_line: Vec<Token<'a>>, level: u8, tree: &mut Ast<'a>) -> usize {
     if level == 1 {
-        let pipeline = build_pipeline(command_line, tree);
+        let pipeline = build_pipeline(command_line);
         if pipeline.len() == 1 {
-            return pipeline[0];
+            return tree.insert(Node::CommandNode(
+                pipeline.into_iter().next().expect("length is 1"),
+            ));
         }
         return tree.insert(Node::PipelineNode { pipeline });
     }
